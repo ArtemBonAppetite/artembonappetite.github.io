@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#121214">
+<title>Світло</title>
+<style>
+:root{color-scheme:dark;--bg:#121214;--card:#1d1d21;--line:#2c2c32;--ink:#f2f2f2;--mute:#8d8d96;--warm:#ffc94a}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,system-ui,sans-serif;
+ padding:calc(env(safe-area-inset-top) + 18px) 16px calc(env(safe-area-inset-bottom) + 24px);max-width:560px;margin-inline:auto}
+button{font:inherit;color:inherit;border:0;border-radius:14px;background:#2a2a30;padding:12px 14px;min-height:44px;cursor:pointer}
+button:active{transform:scale(.97);opacity:.8}
+h1{font-size:30px;margin:0 0 16px}
+.bar{display:flex;gap:8px;margin-bottom:16px}.bar button{flex:1}
+.add{background:var(--warm);color:#1a1400;font-weight:600}
+.card{background:var(--card);border-radius:20px;padding:16px;margin-bottom:14px}
+.top{display:flex;align-items:center;gap:12px}
+.info{flex:1;min-width:0}
+.name{font-size:19px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.st{font-size:13px;color:var(--mute)}.st.ok{color:#5fd28a}.st.bad{color:#ff7a6b}
+.pw{width:60px;height:60px;border-radius:50%;font-size:24px;flex:none}
+.pw.on{background:var(--warm);color:#1a1400;box-shadow:0 0 24px #ffc94a66}
+.lbl{font-size:13px;color:var(--mute);margin:16px 0 6px;display:flex;justify-content:space-between}
+input[type=range]{width:100%;height:32px;accent-color:var(--warm);margin:0}
+.sw{display:grid;grid-template-columns:repeat(8,1fr);gap:8px}
+.sw button{aspect-ratio:1;border-radius:50%;padding:0;min-height:0;border:2px solid #0006}
+.temps{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.temps button{font-size:14px;color:#1a1a1a}
+.foot{display:flex;gap:8px;margin-top:14px}.foot button{flex:1;font-size:13px;background:transparent;border:1px solid var(--line);color:var(--mute);min-height:36px;padding:6px}
+.note{background:var(--card);border-radius:18px;padding:16px;color:#cfcfd6;font-size:15px}
+.note b{color:var(--ink)}
+.empty{color:var(--mute);text-align:center;padding:30px 10px;font-size:15px}
+.dlg{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;padding:20px}
+.dlg.open{display:flex}
+.dlg div{background:var(--card);border-radius:20px;padding:18px;width:100%;max-width:400px}
+.dlg input{width:100%;font:inherit;font-size:16px;padding:12px;border-radius:12px;border:1px solid var(--line);background:#111;color:var(--ink);margin:10px 0 14px;-webkit-user-select:text;user-select:text}
+.dlg .row{display:flex;gap:8px}.dlg .row button{flex:1}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<h1>Світло</h1>
+
+<div id="nobt" class="note" hidden>
+  <b>Цей браузер не вміє Bluetooth.</b><br>
+  На iPhone відкрий цю сторінку в безкоштовному браузері <b>Bluefy</b> (App Store) — Safari і Chrome на iPhone Bluetooth не підтримують.<br><br>
+  Перед підключенням закрий Govee Home: лампа тримає лише одне Bluetooth-з'єднання.
+</div>
+
+<div id="app" hidden>
+  <div class="bar">
+    <button class="add" id="add">+ Додати лампу</button>
+  </div>
+  <div class="bar">
+    <button id="allOn">Усе ввімкнути</button>
+    <button id="allOff">Усе вимкнути</button>
+  </div>
+  <div id="list"><div class="empty">Натисни «Додати лампу» і вибери її у списку.<br>Govee Home має бути закритий.</div></div>
+</div>
+
+<div class="dlg" id="dlg"><div>
+  <b>Назва лампи</b>
+  <input id="dlgIn" maxlength="30">
+  <div class="row"><button id="dlgNo">Скасувати</button><button class="add" id="dlgOk">Зберегти</button></div>
+</div></div>
+
+<script>
+{
+const SERVICE = "00010203-0405-0607-0809-0a0b0c0d1910";
+const WRITE   = "00010203-0405-0607-0809-0a0b0c0d2b11";
+const COLORS = ["#ff2d20","#ff8a00","#ffd400","#2bd65a","#00d1c1","#1f6bff","#a04dff","#ff3c8e"];
+const TEMPS = [["Тепле","#ffb35c",[255,147,44]],["Нейтральне","#ffe7c4",[255,228,206]],["Холодне","#dfeaff",[215,226,255]]];
+const lamps = []; // {dev, ch, q, name, on, bri, mode, status}
+
+const store = {
+  get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},
+  set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+};
+
+function packet(bytes){
+  const p = new Uint8Array(20);
+  p.set(bytes.slice(0,19));
+  let x = 0; for(let i=0;i<19;i++) x ^= p[i];
+  p[19] = x; return p;
+}
+function send(l, bytes){
+  if(!l.ch) return Promise.resolve();
+  const p = packet(bytes);
+  l.q = l.q.then(()=> (l.ch.writeValueWithoutResponse ? l.ch.writeValueWithoutResponse(p) : l.ch.writeValue(p))).catch(()=>{});
+  return l.q;
+}
+const cmd = {
+  power:(l,on)=>send(l,[0x33,0x01,on?1:0]),
+  bright:(l,pct)=>send(l,[0x33,0x04, l.mode===1 ? Math.round(pct*2.55) : pct]),
+  rgb:(l,[r,g,b])=> l.mode===1 ? send(l,[0x33,0x05,0x02,r,g,b]) : send(l,[0x33,0x05,0x0d,r,g,b]),
+  white:(l,rgb)=> l.mode===1 ? send(l,[0x33,0x05,0x02,0xff,0xff,0xff,0x01,...rgb]) : send(l,[0x33,0x05,0x0d,...rgb]),
+  keep:(l)=>send(l,[0xaa,0x01])
+};
+const hex = h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
+
+async function connect(l){
+  l.status = "Підключаю…"; render();
+  try{
+    const srv = await l.dev.gatt.connect();
+    const s = await srv.getPrimaryService(SERVICE);
+    l.ch = await s.getCharacteristic(WRITE);
+    l.status = "ok";
+  }catch(e){ l.ch = null; l.status = "Не вдалося підключитись"; }
+  render();
+}
+
+async function addLamp(){
+  try{
+    const dev = await navigator.bluetooth.requestDevice({
+      filters:[{namePrefix:"ihoment"},{namePrefix:"Govee"},{namePrefix:"GBK"},{namePrefix:"Minger"},{services:[SERVICE]}],
+      optionalServices:[SERVICE]
+    });
+    if(lamps.some(x=>x.dev.id===dev.id)) return;
+    const names = store.get("names",{}), modes = store.get("modes",{});
+    const l = {dev, ch:null, q:Promise.resolve(), name:names[dev.id]||prettify(dev.name), on:false, bri:100, mode:modes[dev.id]||2, status:""};
+    dev.addEventListener("gattserverdisconnected", ()=>{ l.ch=null; l.status="Відключено"; render(); });
+    lamps.push(l);
+    await connect(l);
+  }catch(e){ /* скасовано */ }
+}
+function prettify(n){ if(!n) return "Лампа"; const m=n.match(/H[0-9A-Z]{4}/); return m ? "Лампа "+m[0] : n; }
+
+let editing = null;
+function rename(l){ editing=l; document.getElementById("dlgIn").value=l.name; document.getElementById("dlg").classList.add("open"); document.getElementById("dlgIn").focus(); }
+document.getElementById("dlgNo").onclick=()=>document.getElementById("dlg").classList.remove("open");
+document.getElementById("dlgOk").onclick=()=>{
+  const v=document.getElementById("dlgIn").value.trim();
+  if(v&&editing){ editing.name=v; const n=store.get("names",{}); n[editing.dev.id]=v; store.set("names",n); render(); }
+  document.getElementById("dlg").classList.remove("open");
+};
+
+function render(){
+  const L = document.getElementById("list");
+  if(!lamps.length) return;
+  L.innerHTML = "";
+  lamps.forEach(l=>{
+    const c = document.createElement("div"); c.className="card";
+    const ok = l.status==="ok";
+    const stTxt = ok ? "Підключено" : (l.status||"");
+    c.innerHTML = `
+      <div class="top">
+        <div class="info"><div class="name"></div><div class="st ${ok?"ok":(l.ch?"":"bad")}"></div></div>
+        <button class="pw ${l.on?"on":""}" aria-label="Живлення">⏻</button>
+      </div>
+      <div class="lbl"><span>Яскравість</span><span class="bv">${l.bri}%</span></div>
+      <input type="range" min="1" max="100" value="${l.bri}">
+      <div class="lbl"><span>Колір</span></div>
+      <div class="sw">${COLORS.map(x=>`<button data-c="${x}" style="background:${x}" aria-label="колір"></button>`).join("")}</div>
+      <div class="lbl"><span>Біле</span></div>
+      <div class="temps">${TEMPS.map((t,i)=>`<button data-t="${i}" style="background:${t[1]}">${t[0]}</button>`).join("")}</div>
+      <div class="foot">
+        <button class="rn">Перейменувати</button>
+        <button class="md">Режим ${l.mode}</button>
+        ${ok?"":'<button class="rc">Підключити</button>'}
+      </div>`;
+    c.querySelector(".name").textContent = l.name;
+    c.querySelector(".st").textContent = stTxt;
+    c.querySelector(".pw").onclick = ()=>{ l.on=!l.on; cmd.power(l,l.on); render(); };
+    const r = c.querySelector("input");
+    r.oninput = ()=>{ c.querySelector(".bv").textContent=r.value+"%"; };
+    r.onchange = ()=>{ l.bri=+r.value; if(!l.on){l.on=true;cmd.power(l,true);} cmd.bright(l,l.bri); render(); };
+    c.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>{ if(!l.on){l.on=true;cmd.power(l,true);render();} cmd.rgb(l,hex(b.dataset.c)); });
+    c.querySelectorAll("[data-t]").forEach(b=>b.onclick=()=>{ if(!l.on){l.on=true;cmd.power(l,true);render();} cmd.white(l,TEMPS[+b.dataset.t][2]); });
+    c.querySelector(".rn").onclick = ()=>rename(l);
+    c.querySelector(".md").onclick = ()=>{ l.mode = l.mode===1?2:1; const m=store.get("modes",{}); m[l.dev.id]=l.mode; store.set("modes",m); render(); };
+    const rc = c.querySelector(".rc"); if(rc) rc.onclick = ()=>connect(l);
+    L.appendChild(c);
+  });
+}
+
+function all(on){ lamps.forEach(l=>{ l.on=on; cmd.power(l,on); }); render(); }
+
+if(!navigator.bluetooth){
+  document.getElementById("nobt").hidden = false;
+}else{
+  document.getElementById("app").hidden = false;
+  document.getElementById("add").onclick = addLamp;
+  document.getElementById("allOn").onclick = ()=>all(true);
+  document.getElementById("allOff").onclick = ()=>all(false);
+  setInterval(()=>lamps.forEach(l=>l.ch&&cmd.keep(l)), 2000);
+}
+}
+</script>
+</body>
+</html>
